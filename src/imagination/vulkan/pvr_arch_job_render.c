@@ -1107,6 +1107,13 @@ static void pvr_frag_state_stream_init(struct pvr_render_ctx *ctx,
    pvr_csb_pack (stream_ptr, CR_ISP_BGOBJDEPTH, value) {
       const float depth_clear = job->ds_clear_value.depth;
 
+      /* Cores with the v1 simple internal parameter format compare depth as
+       * F32 internally whatever the ZLS format, so the background object
+       * depth has to be a float.
+       */
+      if (rogue_has_sipf_v1(dev_info))
+         zload_format = ROGUE_CR_ZLS_FORMAT_TYPE_F32Z;
+
       /* This is valid even when we don't have a depth attachment because:
        *  - zload_format is set to a sensible default above, and
        *  - job->depth_clear_value is set to a sensible default in that case.
