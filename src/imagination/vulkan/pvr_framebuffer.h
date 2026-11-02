@@ -48,6 +48,14 @@ struct pvr_render_state {
 
    uint32_t render_targets_count;
    struct pvr_render_target *render_targets;
+   /* The render targets belong to the device's cache (reference held). */
+   bool render_targets_cached;
+   const void *render_targets_cache_ref;
+
+   /* Allocation holding the per render state (and the render targets when
+    * they aren't cached).
+    */
+   void *mem;
 
    uint64_t scratch_buffer_size;
    struct pvr_spm_scratch_buffer *scratch_buffer;
@@ -75,7 +83,8 @@ VkResult PVR_PER_ARCH(render_state_setup)(
    const VkAllocationCallbacks *pAllocator,
    struct pvr_render_state *rstate,
    uint32_t render_count,
-   const struct pvr_renderpass_hwsetup_render *renders);
+   const struct pvr_renderpass_hwsetup_render *renders,
+   bool cache_render_targets);
 
 #   define pvr_arch_render_state_setup PVR_PER_ARCH(render_state_setup)
 

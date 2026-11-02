@@ -214,7 +214,10 @@ void pvr_spm_finish_eot_state(struct pvr_device *device,
                               struct pvr_spm_eot_state *spm_eot_state)
 {
    pvr_bo_suballoc_free(spm_eot_state->pixel_event_program_data_upload);
-   pvr_bo_suballoc_free(spm_eot_state->usc_eot_program);
+   if (spm_eot_state->usc_eot_program_cached)
+      pvr_device_prog_cache_put(device, spm_eot_state->usc_eot_program_cache_ref);
+   else
+      pvr_bo_suballoc_free(spm_eot_state->usc_eot_program);
 }
 
 void pvr_spm_finish_bgobj_state(struct pvr_device *device,

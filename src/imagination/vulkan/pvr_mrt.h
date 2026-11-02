@@ -104,6 +104,10 @@ struct usc_mrt_setup {
 struct pvr_load_op {
    bool is_hw_object;
 
+   /* The programs belong to the device's program cache (reference held). */
+   bool progs_cached;
+   const void *progs_cache_ref;
+
    struct pvr_suballoc_bo *usc_frag_prog_bo;
    uint32_t const_shareds_count;
    uint32_t shareds_count;

@@ -93,12 +93,73 @@ err_mutex_destroy:
    return false;
 }
 
+/* Returns the device's render targets for renders of rstate's size, creating
+ * them when needed, or NULL when the cache is full.
+ */
+static const struct pvr_cached_render_targets *
+pvr_render_targets_cache_get(struct pvr_device *device,
+                             const struct pvr_render_state *rstate,
+                             uint32_t render_targets_count)
+{
+   const uint32_t key[] = { rstate->width, rstate->height, rstate->layers };
+   const struct pvr_cached_render_targets *cached;
+   struct pvr_cached_render_targets rts = {
+      .count = render_targets_count,
+   };
+
+   simple_mtx_lock(&device->prog_cache.mtx);
+
+   cached = pvr_device_prog_cache_lookup(device,
+                                         device->prog_cache.render_targets,
+                                         key,
+                                         sizeof(key));
+   if (cached) {
+      simple_mtx_unlock(&device->prog_cache.mtx);
+      return cached;
+   }
+
+   rts.render_targets = vk_zalloc(&device->vk.alloc,
+                                  sizeof(*rts.render_targets) *
+                                     render_targets_count,
+                                  8,
+                                  VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+   if (!rts.render_targets)
+      goto err_unlock;
+
+   if (!pvr_render_targets_init(rts.render_targets, render_targets_count))
+      goto err_free_render_targets;
+
+   cached = pvr_device_prog_cache_insert(device,
+                                         &device->prog_cache.render_targets,
+                                         key,
+                                         sizeof(key),
+                                         &rts,
+                                         sizeof(rts));
+   if (!cached) {
+      pvr_render_targets_fini(rts.render_targets, render_targets_count);
+      goto err_free_render_targets;
+   }
+
+   simple_mtx_unlock(&device->prog_cache.mtx);
+
+   return cached;
+
+err_free_render_targets:
+   vk_free(&device->vk.alloc, rts.render_targets);
+
+err_unlock:
+   simple_mtx_unlock(&device->prog_cache.mtx);
+
+   return NULL;
+}
+
 VkResult
 pvr_arch_render_state_setup(struct pvr_device *device,
                             const VkAllocationCallbacks *pAllocator,
                             struct pvr_render_state *rstate,
                             uint32_t render_count,
-                            const struct pvr_renderpass_hwsetup_render *renders)
+                            const struct pvr_renderpass_hwsetup_render *renders,
+                            bool cache_render_targets)
 {
    struct pvr_spm_bgobj_state *spm_bgobj_state_per_render;
    struct pvr_spm_eot_state *spm_eot_state_per_render;
@@ -130,9 +191,29 @@ pvr_arch_render_state_setup(struct pvr_device *device,
       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
    }
 
+   rstate->mem = render_targets;
    rstate->render_targets = render_targets;
    rstate->render_targets_count = render_targets_count;
-   if (!pvr_render_targets_init(rstate->render_targets, render_targets_count)) {
+   rstate->render_targets_cached = false;
+   rstate->render_targets_cache_ref = NULL;
+
+   /* Dynamic renders of the same size share their render targets (and with
+    * them the RT datasets, which are expensive to create), as the renders of
+    * a framebuffer do.
+    */
+   if (cache_render_targets) {
+      const struct pvr_cached_render_targets *cached =
+         pvr_render_targets_cache_get(device, rstate, render_targets_count);
+
+      if (cached) {
+         rstate->render_targets = cached->render_targets;
+         rstate->render_targets_cached = true;
+         rstate->render_targets_cache_ref = cached;
+      }
+   }
+
+   if (!rstate->render_targets_cached &&
+       !pvr_render_targets_init(rstate->render_targets, render_targets_count)) {
       result = vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
       goto err_free_render_targets;
    }
@@ -195,10 +276,13 @@ err_release_scratch_buffer:
    pvr_spm_scratch_buffer_release(device, rstate->scratch_buffer);
 
 err_finish_render_targets:
-   pvr_render_targets_fini(rstate->render_targets, render_targets_count);
+   if (rstate->render_targets_cached)
+      pvr_device_prog_cache_put(device, rstate->render_targets_cache_ref);
+   else
+      pvr_render_targets_fini(rstate->render_targets, render_targets_count);
 
 err_free_render_targets:
-   vk_free2(&device->vk.alloc, pAllocator, rstate->render_targets);
+   vk_free2(&device->vk.alloc, pAllocator, rstate->mem);
 
    return result;
 }
@@ -277,7 +361,8 @@ PVR_PER_ARCH(CreateFramebuffer)(VkDevice _device,
                                         pAllocator,
                                         rstate,
                                         pass->hw_setup->render_count,
-                                        pass->hw_setup->renders);
+                                        pass->hw_setup->renders,
+                                        false);
    if (result != VK_SUCCESS)
       goto err_free_framebuffer;
 

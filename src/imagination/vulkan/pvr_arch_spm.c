@@ -476,7 +476,10 @@ VkResult pvr_arch_spm_init_eot_state(
    uint32_t total_render_target_used = 0;
    struct pvr_pds_upload pds_eot_program;
    struct pvr_eot_props props;
+   uint32_t key[PVR_EOT_CACHE_KEY_MAX_DWORDS];
+   const struct pvr_eot_prog *cached;
    uint32_t usc_temp_count;
+   uint32_t key_size;
    pco_shader *eot;
    VkResult result;
 
@@ -592,20 +595,57 @@ VkResult pvr_arch_spm_init_eot_state(
 
    memcpy(props.tile_buffer_addrs, tile_buffer_addrs, sizeof(tile_buffer_addrs));
 
-   eot = pvr_usc_eot(device->pdevice->pco_ctx, &props, dev_info);
-   usc_temp_count = pco_shader_data(eot)->common.temps;
+   /* The program only depends on its properties: the scratch buffer comes
+    * from a shared store, so renders of the same size get the same one.
+    */
+   key_size = pvr_eot_cache_key(&props, PVR_EOT_CACHE_KIND_SPM, key);
 
-   /* TODO: Create a #define in the compiler code to replace the 16. */
-   result = pvr_gpu_upload_usc(device,
-                               pco_shader_binary_data(eot),
-                               pco_shader_binary_size(eot),
-                               16,
-                               &spm_eot_state->usc_eot_program);
+   simple_mtx_lock(&device->prog_cache.mtx);
 
-   ralloc_free(eot);
+   cached = pvr_device_prog_cache_lookup(device,
+                                         device->prog_cache.eots,
+                                         key,
+                                         key_size);
+   if (cached) {
+      spm_eot_state->usc_eot_program = cached->usc_bo;
+      spm_eot_state->usc_eot_program_cached = true;
+      spm_eot_state->usc_eot_program_cache_ref = cached;
+      usc_temp_count = cached->temps_count;
+   } else {
+      eot = pvr_usc_eot(device->pdevice->pco_ctx, &props, dev_info);
+      usc_temp_count = pco_shader_data(eot)->common.temps;
 
-   if (result != VK_SUCCESS)
-      return result;
+      /* TODO: Create a #define in the compiler code to replace the 16. */
+      result = pvr_gpu_upload_usc(device,
+                                  pco_shader_binary_data(eot),
+                                  pco_shader_binary_size(eot),
+                                  16,
+                                  &spm_eot_state->usc_eot_program);
+
+      ralloc_free(eot);
+
+      if (result != VK_SUCCESS) {
+         simple_mtx_unlock(&device->prog_cache.mtx);
+         return result;
+      }
+
+      const struct pvr_eot_prog prog = {
+         .usc_bo = spm_eot_state->usc_eot_program,
+         .temps_count = usc_temp_count,
+      };
+
+      spm_eot_state->usc_eot_program_cache_ref =
+         pvr_device_prog_cache_insert(device,
+                                      &device->prog_cache.eots,
+                                      key,
+                                      key_size,
+                                      &prog,
+                                      sizeof(prog));
+      spm_eot_state->usc_eot_program_cached =
+         !!spm_eot_state->usc_eot_program_cache_ref;
+   }
+
+   simple_mtx_unlock(&device->prog_cache.mtx);
 
    result = pvr_pds_pixel_event_program_create_and_upload(
       device,
@@ -613,7 +653,11 @@ VkResult pvr_arch_spm_init_eot_state(
       usc_temp_count,
       &pds_eot_program);
    if (result != VK_SUCCESS) {
-      pvr_bo_suballoc_free(spm_eot_state->usc_eot_program);
+      if (spm_eot_state->usc_eot_program_cached)
+         pvr_device_prog_cache_put(device,
+                                   spm_eot_state->usc_eot_program_cache_ref);
+      else
+         pvr_bo_suballoc_free(spm_eot_state->usc_eot_program);
       return result;
    }
 

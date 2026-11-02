@@ -221,6 +221,10 @@ static void pvr_cmd_buffer_free_resources(struct pvr_cmd_buffer *cmd_buffer)
    util_dynarray_fini(&cmd_buffer->deferred_csb_commands);
    util_dynarray_fini(&cmd_buffer->scissor_array);
    util_dynarray_fini(&cmd_buffer->depth_bias_array);
+
+   util_dynarray_foreach (&cmd_buffer->prog_cache_refs, const void *, ref)
+      pvr_device_prog_cache_put(cmd_buffer->device, *ref);
+   util_dynarray_fini(&cmd_buffer->prog_cache_refs);
 }
 
 static void pvr_cmd_buffer_reset(struct vk_command_buffer *vk_cmd_buffer,
@@ -288,6 +292,7 @@ static VkResult pvr_cmd_buffer_create(struct pvr_device *device,
    pvr_cmd_buffer_utrace_init(cmd_buffer);
 
    cmd_buffer->depth_bias_array = UTIL_DYNARRAY_INIT;
+   cmd_buffer->prog_cache_refs = UTIL_DYNARRAY_INIT;
    cmd_buffer->scissor_array = UTIL_DYNARRAY_INIT;
    cmd_buffer->deferred_csb_commands = UTIL_DYNARRAY_INIT;
 
@@ -583,6 +588,10 @@ static VkResult pvr_sub_cmd_gfx_per_job_fragment_programs_create_and_upload(
    const struct pvr_device_tile_buffer_state *tile_buffer_state =
       &device->tile_buffer_state;
    struct pvr_suballoc_bo *usc_eot_program = NULL;
+   uint32_t key[PVR_EOT_CACHE_KEY_MAX_DWORDS];
+   const struct pvr_eot_prog *cached;
+   bool eot_program_cached = false;
+   uint32_t key_size;
    struct pvr_eot_props props = {
       .emit_count = emit_count,
       .shared_words = false,
@@ -614,20 +623,63 @@ static VkResult pvr_sub_cmd_gfx_per_job_fragment_programs_create_and_upload(
          props.msaa_samples = 1;
    }
 
-   eot =
-      pvr_usc_eot(device->pdevice->pco_ctx, &props, &device->pdevice->dev_info);
-   usc_temp_count = pco_shader_data(eot)->common.temps;
+   /* The end of tile program only depends on its properties, take it from the
+    * device's cache rather than compiling it for every job.
+    */
+   key_size = pvr_eot_cache_key(&props, PVR_EOT_CACHE_KIND_JOB, key);
 
-   result = pvr_cmd_buffer_upload_usc(cmd_buffer,
-                                      pco_shader_binary_data(eot),
-                                      pco_shader_binary_size(eot),
-                                      4,
-                                      &usc_eot_program);
+   simple_mtx_lock(&device->prog_cache.mtx);
 
-   ralloc_free(eot);
+   cached = pvr_device_prog_cache_lookup(device,
+                                         device->prog_cache.eots,
+                                         key,
+                                         key_size);
+   if (cached) {
+      usc_eot_program = cached->usc_bo;
+      usc_temp_count = cached->temps_count;
+      util_dynarray_append(&cmd_buffer->prog_cache_refs, (const void *)cached);
+   } else {
+      eot = pvr_usc_eot(device->pdevice->pco_ctx,
+                        &props,
+                        &device->pdevice->dev_info);
+      usc_temp_count = pco_shader_data(eot)->common.temps;
 
-   if (result != VK_SUCCESS)
-      return result;
+      result = pvr_cmd_buffer_upload_usc(cmd_buffer,
+                                         pco_shader_binary_data(eot),
+                                         pco_shader_binary_size(eot),
+                                         4,
+                                         &usc_eot_program);
+
+      ralloc_free(eot);
+
+      if (result != VK_SUCCESS) {
+         simple_mtx_unlock(&device->prog_cache.mtx);
+         return result;
+      }
+
+      const struct pvr_eot_prog prog = {
+         .usc_bo = usc_eot_program,
+         .temps_count = usc_temp_count,
+      };
+
+      /* When the cache takes the program, the command buffer mustn't free
+       * it. Otherwise it stays on the command buffer's list as before.
+       */
+      cached = pvr_device_prog_cache_insert(device,
+                                            &device->prog_cache.eots,
+                                            key,
+                                            key_size,
+                                            &prog,
+                                            sizeof(prog));
+      if (cached) {
+         list_del(&usc_eot_program->link);
+         eot_program_cached = true;
+         util_dynarray_append(&cmd_buffer->prog_cache_refs,
+                              (const void *)cached);
+      }
+   }
+
+   simple_mtx_unlock(&device->prog_cache.mtx);
 
    pvr_pds_setup_doutu(&pixel_event_program.task_control,
                        usc_eot_program->dev_addr.addr,
@@ -667,8 +719,10 @@ static VkResult pvr_sub_cmd_gfx_per_job_fragment_programs_create_and_upload(
    return result;
 
 err_free_usc_pixel_program:
-   list_del(&usc_eot_program->link);
-   pvr_bo_suballoc_free(usc_eot_program);
+   if (!cached && !eot_program_cached) {
+      list_del(&usc_eot_program->link);
+      pvr_bo_suballoc_free(usc_eot_program);
+   }
 
    return result;
 }
@@ -5048,7 +5102,8 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
                                         NULL,
                                         state->render_pass_info.rstate,
                                         1,
-                                        &dr_info->hw_render);
+                                        &dr_info->hw_render,
+                                        true);
    if (result != VK_SUCCESS) {
       vk_command_buffer_set_error(&cmd_buffer->vk, result);
       goto err_cleanup_tile_buffers;

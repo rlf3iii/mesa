@@ -586,6 +586,11 @@ struct pvr_cmd_buffer {
    /* Array of struct pvr_depth_bias_state. */
    struct util_dynarray depth_bias_array;
 
+   /* Programs of the device's program cache the command buffer uses
+    * (const void *, see pvr_device_prog_cache_put()).
+    */
+   struct util_dynarray prog_cache_refs;
+
    /* Array of struct pvr_scissor_words. */
    struct util_dynarray scissor_array;
    struct pvr_scissor_words scissor_words;

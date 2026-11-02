@@ -31,6 +31,8 @@
 #include "pvr_pds.h"
 #include "pvr_spm.h"
 #include "pvr_usc.h"
+#include "hwdef/rogue_hw_defs.h"
+#include "pvr_limits.h"
 #include "pvr_winsys.h"
 
 typedef struct _pco_ctx pco_ctx;
@@ -136,6 +138,20 @@ struct pvr_device {
       uint32_t buffer_count;
    } tile_buffer_state;
 
+   /* Programs the driver generates while recording command buffers, shared
+    * through the device by their inputs. With dynamic rendering they would
+    * otherwise be compiled and uploaded again for every render. The hash
+    * tables are created on first use.
+    */
+   struct {
+      simple_mtx_t mtx;
+      uint64_t clock; /* for the LRU eviction */
+      struct hash_table *load_ops;
+      struct hash_table *eots;
+      /* Render targets of dynamic renders, by size. */
+      struct hash_table *render_targets;
+   } prog_cache;
+
    struct pvr_spm_scratch_buffer_store spm_scratch_buffer_store;
 
    struct pvr_bo_store *bo_store;
@@ -229,6 +245,67 @@ VkResult pvr_gpu_upload_usc(struct pvr_device *device,
                             size_t code_size,
                             uint64_t code_alignment,
                             struct pvr_suballoc_bo **const pvr_bo_out);
+
+/* Programs of a load op, see pvr_load_op. */
+struct pvr_load_op_progs {
+   struct pvr_suballoc_bo *usc_frag_prog_bo;
+   struct pvr_pds_upload pds_frag_prog;
+   struct pvr_pds_upload pds_tex_state_prog;
+   uint32_t temps_count;
+   uint32_t num_tile_buffers;
+   uint32_t const_shareds_count;
+   uint32_t shareds_count;
+};
+
+/* Render targets (RT datasets) shared by the dynamic renders of a size, like
+ * the renders of a framebuffer share them.
+ */
+struct pvr_cached_render_targets {
+   struct pvr_render_target *render_targets;
+   uint32_t count;
+};
+
+/* End of tile USC program. */
+struct pvr_eot_prog {
+   struct pvr_suballoc_bo *usc_bo;
+   uint32_t temps_count;
+};
+
+/* End of tile program cache keys. The kind separates the programs uploaded
+ * differently (per job, SPM).
+ */
+#define PVR_EOT_CACHE_KEY_MAX_DWORDS \
+   (4U + PVR_MAX_COLOR_ATTACHMENTS * (ROGUE_NUM_PBESTATE_STATE_WORDS + 2U))
+#define PVR_EOT_CACHE_KIND_JOB 0U
+#define PVR_EOT_CACHE_KIND_SPM 1U
+
+uint32_t pvr_eot_cache_key(const struct pvr_eot_props *props,
+                           uint32_t kind,
+                           uint32_t key[static PVR_EOT_CACHE_KEY_MAX_DWORDS]);
+
+void pvr_device_prog_cache_init(struct pvr_device *device);
+void pvr_device_prog_cache_finish(struct pvr_device *device);
+
+/* The lookup and the insertion must be done with prog_cache.mtx held. Both
+ * return the cached copy of the payload with a reference held by the caller,
+ * which drops it with pvr_device_prog_cache_put() (without the mutex held)
+ * once it no longer uses the programs, e.g. when its command buffer is reset.
+ * The cache owns the programs it was given. When a table is full, the least
+ * recently used entry without references is freed; if every entry is in use
+ * the insertion fails and the caller keeps ownership.
+ */
+const void *pvr_device_prog_cache_lookup(struct pvr_device *device,
+                                         struct hash_table *table,
+                                         const void *key,
+                                         uint32_t key_size);
+const void *pvr_device_prog_cache_insert(struct pvr_device *device,
+                                         struct hash_table **table,
+                                         const void *key,
+                                         uint32_t key_size,
+                                         const void *progs,
+                                         size_t progs_size);
+void pvr_device_prog_cache_put(const struct pvr_device *device,
+                               const void *payload);
 
 void pvr_rstate_entry_add(struct pvr_device *device,
                           struct pvr_render_state *rstate);

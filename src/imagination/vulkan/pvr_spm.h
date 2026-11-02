@@ -65,6 +65,9 @@ struct pvr_spm_eot_state {
                          [ROGUE_NUM_PBESTATE_REG_WORDS];
 
    struct pvr_suballoc_bo *usc_eot_program;
+   /* usc_eot_program belongs to the device's program cache. */
+   bool usc_eot_program_cached;
+   const void *usc_eot_program_cache_ref;
 
    /* TODO: Make this struct pvr_pds_upload? */
    /* This is only the data section upload. The code was uploaded at device
