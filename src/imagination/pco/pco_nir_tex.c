@@ -1380,6 +1380,145 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
       return true;
    }
 
+   /* Software image stores (GE8300 22.102.54.38 only).
+    *
+    * The TPU write path (smp.wrt) only lands texel (0, 0) on GE8300: every
+    * store at a non-zero coordinate is silently dropped. Do the same thing the
+    * atomics above do instead: twiddle the coordinates in software and write
+    * the texel with a plain global store. Storage images are always twiddled
+    * (optimal tiling), and the format is known at compile time. write_data
+    * holds one dword per channel (the TPU does the final interleave), so for
+    * 8-bit channels the bytes are merged here. Only formats that are covered
+    * this way (RGBA8 and 32-bit-per-channel ones) take this path, anything
+    * else keeps using the TPU.
+    */
+   const bool tpu_write_broken =
+      dev_info->ident.b == 22 && dev_info->ident.v == 102 &&
+      dev_info->ident.n == 54 && dev_info->ident.c == 38;
+   bool sw_store_if = false;
+   unsigned sw_texel_dwords = 0;
+   bool sw_merge_bytes = false;
+   if (tpu_write_broken && write_data && !ia &&
+       format != PIPE_FORMAT_NONE && !msaa &&
+       image_dim == GLSL_SAMPLER_DIM_2D && util_format_is_plain(format)) {
+      const struct util_format_description *fdesc = util_format_description(format);
+      bool identity_swizzle = true;
+      for (unsigned c = 0; c < fdesc->nr_channels; c++)
+         identity_swizzle &= fdesc->swizzle[c] == PIPE_SWIZZLE_X + c;
+
+      if (identity_swizzle && fdesc->block.width == 1 &&
+          fdesc->block.height == 1 && fdesc->is_array) {
+         unsigned chan_bits = fdesc->channel[0].size;
+         if (chan_bits == 32) {
+            sw_texel_dwords = fdesc->nr_channels;
+         } else if (chan_bits == 8 && fdesc->nr_channels == 4) {
+            sw_texel_dwords = 1;
+            sw_merge_bytes = true;
+         }
+      }
+   }
+
+   if (sw_texel_dwords) {
+      nir_def *num_comps = nir_imm_int(b, 2);
+      nir_def *dim = nir_imm_int(b, image_dim);
+      nir_def *_is_array = nir_imm_bool(b, is_array);
+      nir_def *is_image = nir_imm_bool(b, true);
+      nir_def *size_comps = usclib_tex_state_size(b,
+                                                  tex_state,
+                                                  num_comps,
+                                                  dim,
+                                                  _is_array,
+                                                  is_image,
+                                                  lod);
+
+      nir_def *xy = nir_channels(b, coords, 0b11);
+      nir_def *in_bounds = nir_iand(b,
+                                    nir_ult(b, nir_channel(b, xy, 0), nir_channel(b, size_comps, 0)),
+                                    nir_ult(b, nir_channel(b, xy, 1), nir_channel(b, size_comps, 1)));
+
+      /*
+       * The address computed below is the one of the image's first mip
+       * level: a store to any other level (a view with a non-zero base
+       * level, or a non-zero lod) cannot be placed, so it is dropped rather
+       * than written over level 0.
+       */
+      nir_def *level = nir_iadd(b, usclib_tex_state_base_level(b, tex_state), lod);
+      in_bounds = nir_iand(b, in_bounds, nir_ieq_imm(b, level, 0));
+
+      nir_def *twiddled_offset =
+         usclib_twiddle2d(b, xy, nir_channels(b, size_comps, 0b11));
+      twiddled_offset =
+         nir_imul_imm(b, twiddled_offset, util_format_get_blocksize(format));
+
+      if (is_array) {
+         nir_def *array_index = nir_channel(b, coords, 2);
+         nir_def *array_max = usclib_tex_state_array_max(b, tex_state);
+         /* Out-of-range layers are discarded, as robustImageAccess wants. */
+         in_bounds = nir_iand(b, in_bounds, nir_uge(b, array_max, array_index));
+
+         nir_def *tex_meta = nir_load_tex_meta_pco(b,
+                                                   PCO_IMAGE_META_COUNT,
+                                                   elem,
+                                                   .desc_set = desc_set,
+                                                   .binding = binding);
+
+         nir_def *array_stride =
+            nir_channel(b, tex_meta, PCO_IMAGE_META_LAYER_SIZE);
+
+         twiddled_offset =
+            nir_iadd(b, twiddled_offset, nir_imul(b, array_index, array_stride));
+      }
+
+      nir_def *base_addr = usclib_tex_state_address(b, tex_state);
+      nir_def *addr = nir_uadd64_32(b,
+                                    nir_channel(b, base_addr, 0),
+                                    nir_channel(b, base_addr, 1),
+                                    twiddled_offset);
+      nir_def *addr_vec = nir_vec2(b, nir_channel(b, addr, 0), nir_channel(b, addr, 1));
+
+      nir_def *texel;
+      if (sw_merge_bytes) {
+         texel = nir_imm_int(b, 0);
+         for (unsigned c = 0; c < 4; c++) {
+            nir_def *byte = nir_iand_imm(b, nir_channel(b, write_data, c), 0xff);
+            texel = nir_ior(b, texel, nir_ishl_imm(b, byte, c * 8));
+         }
+      } else {
+         texel = nir_trim_vector(b, write_data, sw_texel_dwords);
+      }
+
+      /*
+       * Only twiddled 2D images (TEXTYPE_2D) have the layout computed
+       * above; linear (TEXTYPE_STRIDE) and 3D twiddled ones keep the TPU
+       * store, lowered below in the else branch of this if.
+       */
+      nir_def *twiddled_2d = usclib_tex_state_is_twiddled_2d(b, tex_state);
+      nir_push_if(b, twiddled_2d);
+      nir_push_if(b, in_bounds);
+      {
+         nir_store_global_2x32(b,
+                               texel,
+                               addr_vec,
+                               .write_mask = BITFIELD_MASK(sw_texel_dwords),
+                               .access = nir_intrinsic_access(intr),
+                               .align_mul = 4,
+                               .align_offset = 0);
+
+         /*
+          * Make the store visible to TPU reads of the same image, as the
+          * atomics path does.
+          */
+         nir_dma_flush_pco(b, addr);
+      }
+      nir_pop_if(b, NULL);
+
+      /* The TPU store below goes into the else branch, closed at the end. */
+      nir_push_else(b, NULL);
+      sw_store_if = true;
+
+      data->common.uses.usclib = true;
+   }
+
    unsigned smp_desc = ia ? PCO_IA_SAMPLER : PCO_POINT_SAMPLER;
    nir_def *smp_state = nir_load_smp_state_pco(b,
                                                ROGUE_NUM_TEXSTATE_DWORDS,
@@ -1541,6 +1680,9 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
       nir_instr_remove(&intr->instr);
       return true;
    }
+
+   if (sw_store_if)
+      nir_pop_if(b, NULL);
 
    nir_instr_remove(&intr->instr);
    return true;

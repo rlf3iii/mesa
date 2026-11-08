@@ -93,6 +93,18 @@ usclib_tex_state_size(uint4 tex_state, uint num_comps, enum glsl_sampler_dim dim
    return size_comps;
 }
 
+/* Whether the image is a twiddled 2D one (not linear, not 3D twiddled). */
+bool
+usclib_tex_state_is_twiddled_2d(uint4 tex_state)
+{
+   uint32_t texstate_image_word0[] = {tex_state.x, tex_state.y};
+   struct ROGUE_TEXSTATE_IMAGE_WORD0 texstate_image_struct;
+
+   ROGUE_TEXSTATE_IMAGE_WORD0_unpack(texstate_image_word0, &texstate_image_struct);
+
+   return texstate_image_struct.textype == ROGUE_TEXSTATE_TEXTYPE_2D;
+}
+
 uint
 usclib_tex_state_base_level(uint4 tex_state)
 {
