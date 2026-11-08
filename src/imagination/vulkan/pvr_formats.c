@@ -290,7 +290,15 @@ pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
          if (!vk_format_is_int(vk_format) &&
              !vk_format_is_depth_or_stencil(vk_format) &&
              first_component_size < 32) {
-            flags |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_2D_BIT_IMG;
+            /* Linear images are always 2D, single layer and single level
+             * here (see pvr_get_image_format_properties), and the TPU filters
+             * strided textures in 2D, so the core bit is valid too. Without
+             * it, dma-buf textures (only DRM_FORMAT_MOD_LINEAR is supported)
+             * can't be filtered: the wlroots Vulkan renderer finds no usable
+             * format at all, and GL-on-Vulkan copies them first.
+             */
+            flags |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_2D_BIT_IMG |
+                     VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
          }
 
          if (ycbcr_info) {
