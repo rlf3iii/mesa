@@ -3266,6 +3266,13 @@ void PVR_PER_ARCH(CmdBindDescriptorSets2KHR)(VkCommandBuffer commandBuffer,
          set->dynamic_buffers[u].offset =
             has_dyn_offs ? pBindDescriptorSetsInfo->pDynamicOffsets[dyn_off++]
                          : 0;
+
+         /* A null dynamic UBO points at the zero page with size 0 (see
+          * write_dynamic_buffer()): ignore its dynamic offset, so that the shader's
+          * unchecked loads stay inside the zero page.
+          */
+         if (!set->dynamic_buffers[u].size)
+            set->dynamic_buffers[u].offset = 0;
       }
 
       if (pBindDescriptorSetsInfo->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) {

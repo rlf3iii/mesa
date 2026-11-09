@@ -241,6 +241,18 @@ static void pvr_physical_device_get_supported_extensions(
    };
 }
 
+/*
+ * The dynamic color write enables are emulated in the fragment shader by
+ * reading back the tile buffer, which makes every draw translucent (no hidden
+ * surface removal). On the GE8300 that halves fragment throughput; Zink, the
+ * main user of the extension, works without it, so it is not exposed there.
+ */
+static bool pvr_cwe_is_slow(const struct pvr_device_info *dev_info)
+{
+   return dev_info->ident.b == 22 && dev_info->ident.v == 102 &&
+          dev_info->ident.n == 54 && dev_info->ident.c == 38;
+}
+
 static void pvr_physical_device_get_supported_features(
    const struct pvr_device_info *const dev_info,
    struct vk_features *const features)
@@ -415,8 +427,8 @@ static void pvr_physical_device_get_supported_features(
       /* Vulkan 1.2 / VK_KHR_uniform_buffer_standard_layout */
       .uniformBufferStandardLayout = true,
 
-      /* VK_EXT_color_write_enable */
-      .colorWriteEnable = true,
+      /* VK_EXT_color_write_enable, see pvr_cwe_is_slow() */
+      .colorWriteEnable = !pvr_cwe_is_slow(dev_info),
 
       /* Vulkan 1.3 / VK_EXT_extended_dynamic_state */
       .extendedDynamicState = true,
@@ -676,7 +688,7 @@ static bool pvr_physical_device_get_properties(
       .maxImageDimensionCube = 4096U,
       .maxImageArrayLayers = rogue_get_render_size_max_z(dev_info),
       .maxTexelBufferElements = 64U * 1024U,
-      .maxUniformBufferRange = 16U * 1024U,
+      .maxUniformBufferRange = PVR_MAX_UNIFORM_BUFFER_RANGE,
       .maxStorageBufferRange = 128U * 1024U * 1024U,
       .maxPushConstantsSize = 128U,
       .maxMemoryAllocationCount = 4096U,
@@ -1263,6 +1275,8 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
    pdevice->memory.memoryTypes[0].heapIndex = 0;
 
    pvr_physical_device_get_supported_extensions(&supported_extensions, instance);
+   if (pvr_cwe_is_slow(&pdevice->dev_info))
+      supported_extensions.EXT_color_write_enable = false;
    pvr_physical_device_get_supported_features(&pdevice->dev_info,
                                               &supported_features);
    if (!pvr_physical_device_get_properties(pdevice, &supported_properties)) {

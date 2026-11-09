@@ -30,6 +30,16 @@ write_buffer(const struct pvr_descriptor_set *set,
 
    if (buffer_info->buffer == VK_NULL_HANDLE) {
       memset(desc_mapping, 0, sizeof(struct pvr_buffer_descriptor));
+
+      /* Null UBOs read the zero page (as large as maxUniformBufferRange) with
+       * size 0, so UBO loads need no null check in the shader.
+       */
+      if (binding->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
+         struct pvr_device *device =
+            vk_to_pvr_device(set->layout->vk.base.device);
+         struct pvr_buffer_descriptor *desc = desc_mapping;
+         desc->addr = device->null_state.zero_bo->vma->dev_addr.addr;
+      }
       return;
    }
 
@@ -62,6 +72,13 @@ write_dynamic_buffer(struct pvr_descriptor_set *set,
 
    if (buffer_info->buffer == VK_NULL_HANDLE) {
       memset(desc_mapping, 0, sizeof(*desc_mapping));
+
+      /* See write_buffer(). */
+      if (binding->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
+         struct pvr_device *device =
+            vk_to_pvr_device(set->layout->vk.base.device);
+         desc_mapping->addr = device->null_state.zero_bo->vma->dev_addr.addr;
+      }
       return;
    }
 
@@ -120,7 +137,28 @@ write_image_sampler(const struct pvr_descriptor_set *set,
 
    image_sampler_desc.sampler = sampler->descriptor;
 
-   if (image_info->imageView != VK_NULL_HANDLE) {
+   if (image_info->imageView == VK_NULL_HANDLE) {
+      /* Sample a 1x1 zero texel clamped to the edge (no border colour), so
+       * that sampling returns zero without a null check in the shader.
+       */
+      struct pvr_device *device =
+         vk_to_pvr_device(set->layout->vk.base.device);
+      image_sampler_desc.image = device->null_state.null_tex_state;
+      image_sampler_desc.sampler.meta[PCO_SAMPLER_META_NULL_IMAGE] = 1;
+
+      uint64_t *words[] = { &image_sampler_desc.sampler.words[0],
+                            &image_sampler_desc.sampler.gather_words[0] };
+      for (unsigned i = 0; i < ARRAY_SIZE(words); i++) {
+         struct ROGUE_TEXSTATE_SAMPLER_WORD0 word0 =
+            pvr_csb_unpack(words[i], TEXSTATE_SAMPLER_WORD0);
+         word0.addrmode_u = ROGUE_TEXSTATE_ADDRMODE_CLAMP_TO_EDGE;
+         word0.addrmode_v = ROGUE_TEXSTATE_ADDRMODE_CLAMP_TO_EDGE;
+         word0.addrmode_w = ROGUE_TEXSTATE_ADDRMODE_CLAMP_TO_EDGE;
+         pvr_csb_pack (words[i], TEXSTATE_SAMPLER_WORD0, packed) {
+            packed = word0;
+         }
+      }
+   } else {
       VK_FROM_HANDLE(pvr_image_view, image_view, image_info->imageView);
       image_sampler_desc.image =
          image_view->image_state[PVR_TEXTURE_STATE_SAMPLE];
@@ -173,6 +211,11 @@ write_sampled_image(const struct pvr_descriptor_set *set,
 
    const unsigned desc_offset = binding->offset + (elem * binding->stride);
    void *desc_mapping = (uint8_t *)set->mapping + desc_offset;
+
+   if (!image_view) {
+      memset(desc_mapping, 0, sizeof(struct pvr_image_descriptor));
+      return;
+   }
 
    struct pvr_image_descriptor sampled_image_desc =
       image_view->image_state[PVR_TEXTURE_STATE_SAMPLE];

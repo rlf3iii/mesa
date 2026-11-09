@@ -163,6 +163,10 @@ struct pvr_device {
    struct {
       struct pvr_bo *zero_bo;
       struct pvr_bo *null_bo;
+      /* Sampled through by null combined image sampler descriptors, so that
+       * sampling needs no null check in the shader.
+       */
+      struct pvr_image_descriptor null_tex_state;
    } null_state;
 
    struct pvr_border_color_table *border_color_table;

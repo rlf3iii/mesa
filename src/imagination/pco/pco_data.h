@@ -123,6 +123,12 @@ typedef struct _pco_fs_data {
       bool sample_locations;
       bool alpha_to_coverage;
       bool olchk_skip;
+      /** Whether the sample mask/alpha-to-coverage check can be left out:
+       * single-sampled, full static sample mask, no A2C, no sample shading.
+       */
+      bool sample_check_skip;
+      /** Whether alpha-to-one is statically disabled. */
+      bool alpha_to_one_skip;
    } uses;
 
    struct {
@@ -152,7 +158,8 @@ enum pco_image_meta {
 /** PCO sampler descriptor metadata. */
 enum pco_sampler_meta {
    PCO_SAMPLER_META_COMPARE_OP,
-   PCO_SAMPLER_META_RSVD0,
+   /* Combined image samplers: non-zero if the image is a null descriptor. */
+   PCO_SAMPLER_META_NULL_IMAGE,
    PCO_SAMPLER_META_RSVD1,
    PCO_SAMPLER_META_RSVD2,
 

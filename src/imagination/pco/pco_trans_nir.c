@@ -2474,6 +2474,37 @@ static pco_instr *trans_is_null_desc(trans_ctx *tctx,
       pco_movi32(&tctx->b, dynidx_stride, pco_ref_imm32(stride));
    }
 
+   /* Null combined image samplers hold a valid dummy texture state, see
+    * pvr_device::null_state; they are marked in the sampler metadata.
+    */
+   if (is_img_smp) {
+      pco_ref marker_reg =
+         pco_ref_hwreg(sh_index + ROGUE_NUM_TEXSTATE_DWORDS +
+                          PCO_IMAGE_META_COUNT + ROGUE_NUM_TEXSTATE_DWORDS +
+                          PCO_SAMPLER_META_NULL_IMAGE,
+                       PCO_REG_CLASS_SHARED);
+      if (is_dynidx) {
+         pco_ref dynidx_marker_reg = pco_ref_new_ssa32(tctx->func);
+         pco_dynidx(&tctx->b,
+                    dynidx_marker_reg,
+                    pco_ref_null(),
+                    marker_reg,
+                    pco_ref_null(),
+                    dynidx_elem,
+                    dynidx_stride);
+         marker_reg = dynidx_marker_reg;
+      }
+
+      pco_ref zero = pco_ref_new_ssa32(tctx->func);
+      pco_movi32(&tctx->b, zero, pco_ref_imm32(0));
+      return pco_bcmp(&tctx->b,
+                      dest,
+                      marker_reg,
+                      zero,
+                      .tst_op_main = PCO_TST_OP_MAIN_NOTEQUAL,
+                      .tst_type_main = PCO_TST_TYPE_MAIN_U32);
+   }
+
    pco_ref all_dwords_zero;
    for (unsigned u = 0; u < num_dwords; ++u) {
       pco_ref dword_is_zero =

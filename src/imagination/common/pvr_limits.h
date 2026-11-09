@@ -32,6 +32,8 @@
 #include "pvr_device_info.h"
 #include "util/u_math.h"
 
+/* maxUniformBufferRange; null UBOs read the zero BO, which is this large. */
+#define PVR_MAX_UNIFORM_BUFFER_RANGE (16U * 1024U)
 #define PVR_MAX_COLOR_ATTACHMENTS PVR_NUM_PBE_EMIT_REGS
 #define PVR_MAX_QUEUES 2U
 #define PVR_MAX_VIEWPORTS 1U

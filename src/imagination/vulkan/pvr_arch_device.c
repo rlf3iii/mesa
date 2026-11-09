@@ -693,7 +693,13 @@ static VkResult pvr_init_null_pages(struct pvr_device *device)
 
    /* zero/null pages should be (at least) 4096 dwords. */
    os_get_page_size(&page_size);
-   uint64_t size = ALIGN_POT(4096 * sizeof(uint32_t), page_size);
+   /* At least maxUniformBufferRange: null UBO descriptors point here and
+    * their loads are not checked (see write_buffer()), so any in-range offset
+    * stays inside this BO.
+    */
+   uint64_t size = ALIGN_POT(MAX2(4096 * sizeof(uint32_t),
+                                  PVR_MAX_UNIFORM_BUFFER_RANGE),
+                             page_size);
 
    /* Create a zero page for reads. */
    /* TODO: make this read-only if we have a debug build so that we fault and
@@ -719,6 +725,27 @@ static VkResult pvr_init_null_pages(struct pvr_device *device)
 
    if (result != VK_SUCCESS)
       goto err_free_zero_buffer;
+
+   const struct pvr_texture_state_info null_tex_info = {
+      .format = VK_FORMAT_R8G8B8A8_UNORM,
+      .mem_layout = PVR_MEMLAYOUT_TWIDDLED,
+      .type = VK_IMAGE_VIEW_TYPE_2D,
+      .aspect_mask = VK_IMAGE_ASPECT_COLOR_BIT,
+      .tex_state_type = PVR_TEXTURE_STATE_SAMPLE,
+      .extent = { .width = 1, .height = 1, .depth = 1 },
+      .mip_levels = 1,
+      .sample_count = 1,
+      .swizzle = { PIPE_SWIZZLE_X, PIPE_SWIZZLE_Y, PIPE_SWIZZLE_Z,
+                   PIPE_SWIZZLE_W },
+      .addr = device->null_state.zero_bo->vma->dev_addr,
+   };
+   result = pvr_arch_pack_tex_state(device,
+                                    &null_tex_info,
+                                    &device->null_state.null_tex_state);
+   if (result != VK_SUCCESS) {
+      pvr_bo_free(device, device->null_state.null_bo);
+      goto err_free_zero_buffer;
+   }
 
    return VK_SUCCESS;
 

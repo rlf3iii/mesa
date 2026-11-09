@@ -36,7 +36,34 @@ struct pfo_state {
    nir_def *depth_feedback_src;
 
    pco_fs_data *fs; /** Fragment-specific data. */
+
+   bool may_discard; /** Whether the shader contains a demote/terminate. */
 };
+
+static bool shader_may_discard(nir_shader *shader)
+{
+   nir_foreach_function_impl (impl, shader) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+
+            switch (nir_instr_as_intrinsic(instr)->intrinsic) {
+            case nir_intrinsic_demote:
+            case nir_intrinsic_demote_if:
+            case nir_intrinsic_demote_samples:
+            case nir_intrinsic_terminate:
+            case nir_intrinsic_terminate_if:
+               return true;
+            default:
+               break;
+            }
+         }
+      }
+   }
+
+   return false;
+}
 
 /** Per-vertex input pass state. */
 struct pvi_state {
@@ -500,11 +527,11 @@ static bool lower_sample_mask_out(nir_builder *b, nir_intrinsic_instr *intr, UNU
    return true;
 }
 
-bool pco_nir_lower_sample_mask_out(nir_shader *shader)
+bool pco_nir_lower_sample_mask_out(nir_shader *shader, bool insert_check)
 {
    bool progress = nir_shader_intrinsics_pass(shader, lower_sample_mask_out, nir_metadata_control_flow, NULL);
-   if (progress)
-      return true;
+   if (progress || !insert_check)
+      return progress;
 
    /* If the sample check isn't present, then add one ourselves. */
    nir_builder b = nir_builder_at(
@@ -554,7 +581,11 @@ static bool lower_isp_fb(nir_builder *b, struct pfo_state *state)
 
    nir_def *undef = nir_undef(b, 1, 32);
 
-   nir_def *discard_cond = nir_is_helper_invocation(b, 1);
+   /* Only shaders that can discard need the ISP feedback; with it, every
+    * object becomes punch-through and loses hidden surface removal.
+    */
+   nir_def *discard_cond =
+      state->may_discard ? nir_is_helper_invocation(b, 1) : NULL;
 
    /* Drop depth writes and discard cond if early fragment tests. */
    if (shader->info.fs.early_fragment_tests) {
@@ -612,7 +643,7 @@ static void cond_disable_frag_store(nir_builder *b,
  */
 static bool handle_early_frag(nir_shader *shader, struct pfo_state *state)
 {
-   if (!state->stores.size)
+   if (!state->stores.size || !state->may_discard)
       return false;
 
    nir_builder b = nir_builder_create(nir_shader_get_entrypoint(shader));
@@ -805,6 +836,7 @@ bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs)
 
    struct pfo_state state = {
       .fs = fs,
+      .may_discard = shader_may_discard(shader),
    };
 
    state.loads = UTIL_DYNARRAY_INIT;
@@ -815,7 +847,7 @@ bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs)
    /* TODO: instead of doing multiple passes, probably better to just cache all
     * the stores
     */
-   if (!shader->info.internal) {
+   if (!shader->info.internal && !fs->uses.alpha_to_one_skip) {
       progress |= nir_shader_intrinsics_pass(shader,
                                              lower_alpha_to_one,
                                              nir_metadata_control_flow,

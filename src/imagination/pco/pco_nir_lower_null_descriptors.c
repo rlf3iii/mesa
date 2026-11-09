@@ -8,7 +8,46 @@
 
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
+#include "pvr_limits.h"
 #include "pco_internal.h"
+
+/* Sampling through a null combined image sampler reads the device's 1x1
+ * zero texture with clamp-to-edge addressing, which already returns zero.
+ * Queries, fetches, shadow compares and separate images keep the check.
+ */
+static bool tex_reads_null_texel(nir_tex_instr *tex, nir_def *tex_deref_def)
+{
+   switch (tex->op) {
+   case nir_texop_tex:
+   case nir_texop_txb:
+   case nir_texop_txl:
+   case nir_texop_txd:
+   case nir_texop_tg4:
+      break;
+   default:
+      return false;
+   }
+
+   if (nir_tex_instr_src_index(tex, nir_tex_src_comparator) >= 0)
+      return false;
+
+   /* The zero texture is a 2D 1x1 one: only use it for matching samplers. */
+   if (tex->sampler_dim != GLSL_SAMPLER_DIM_2D || tex->is_array)
+      return false;
+
+   nir_deref_instr *tex_deref = nir_instr_as_deref(nir_def_instr(tex_deref_def));
+   nir_def *smp_deref_def = nir_get_tex_src(tex, nir_tex_src_sampler_deref);
+   if (!smp_deref_def)
+      return false;
+
+   nir_deref_instr *smp_deref = nir_instr_as_deref(nir_def_instr(smp_deref_def));
+   nir_variable *tex_var = nir_deref_instr_get_variable(tex_deref);
+   nir_variable *smp_var = nir_deref_instr_get_variable(smp_deref);
+
+   /* Combined image sampler: both derefs name the same sampler variable. */
+   return tex_var && tex_var == smp_var &&
+          glsl_type_is_sampler(glsl_without_array(tex_var->type));
+}
 
 static nir_def *get_is_null(nir_builder *b,
                             nir_instr *instr,
@@ -35,11 +74,24 @@ static nir_def *get_is_null(nir_builder *b,
          break;
 
       case nir_intrinsic_get_ubo_size:
-      case nir_intrinsic_load_ubo:
-         if (!(options & pco_nir_lower_null_descriptor_ubo))
-            return NULL;
+         /* Null UBO descriptors have size 0. */
+         return NULL;
 
+      case nir_intrinsic_load_ubo: {
+         /*
+          * Null UBO descriptors point at a zero BO as large as
+          * maxUniformBufferRange, so a load at a constant offset inside
+          * that range reads zero without a check. Dynamic offsets keep it.
+          */
+         nir_src *offset = nir_get_io_offset_src(intr);
+         unsigned bytes = intr->num_components * intr->def.bit_size / 8;
+
+         if (nir_src_is_const(*offset) &&
+             nir_src_as_uint(*offset) + bytes <= PVR_MAX_UNIFORM_BUFFER_RANGE) {
+            return NULL;
+         }
          break;
+      }
 
       case nir_intrinsic_get_ssbo_size:
       case nir_intrinsic_load_ssbo:
@@ -72,6 +124,9 @@ static nir_def *get_is_null(nir_builder *b,
       nir_tex_instr *tex = nir_instr_as_tex(instr);
       nir_def *deref_def = nir_get_tex_src(tex, nir_tex_src_texture_deref);
       if (!deref_def)
+         return NULL;
+
+      if (tex_reads_null_texel(tex, deref_def))
          return NULL;
 
       *def = &tex->def;

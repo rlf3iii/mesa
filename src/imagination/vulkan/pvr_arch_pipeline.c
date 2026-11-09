@@ -2715,6 +2715,23 @@ pvr_preprocess_shader_data(pco_data *data,
       if (state->ms)
          data->fs.uses.alpha_to_coverage = state->ms->alpha_to_coverage_enable;
 
+      /* Without a sample check the fragment shader needs no ISP feedback, so
+       * opaque draws stay opaque and get hidden surface removal.
+       */
+      data->fs.uses.sample_check_skip =
+         state->ms && !state->ms->alpha_to_coverage_enable &&
+         !state->ms->sample_shading_enable &&
+         state->ms->rasterization_samples == VK_SAMPLE_COUNT_1_BIT &&
+         (state->ms->sample_mask & 1) &&
+         !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_SAMPLE_MASK) &&
+         !BITSET_TEST(state->dynamic,
+                      MESA_VK_DYNAMIC_MS_ALPHA_TO_COVERAGE_ENABLE) &&
+         !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_RASTERIZATION_SAMPLES);
+
+      data->fs.uses.alpha_to_one_skip =
+         state->ms && !state->ms->alpha_to_one_enable &&
+         !BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_MS_ALPHA_TO_ONE_ENABLE);
+
       if (BITSET_TEST(state->dynamic, MESA_VK_DYNAMIC_CB_COLOR_WRITE_ENABLES) ||
           (state->cb && state->cb->color_write_enables !=
                            BITFIELD_MASK(MESA_VK_MAX_COLOR_ATTACHMENTS))) {

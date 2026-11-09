@@ -1828,7 +1828,7 @@ bool pco_nir_lower_vs_intrinsics(nir_shader *shader);
 bool pco_nir_lower_images(nir_shader *shader, pco_data *data, pco_ctx *ctx);
 bool pco_nir_lower_interpolation(nir_shader *shader, pco_fs_data *fs);
 bool pco_nir_lower_io(nir_shader *shader, pco_data *data);
-bool pco_nir_lower_sample_mask_out(nir_shader *shader);
+bool pco_nir_lower_sample_mask_out(nir_shader *shader, bool insert_check);
 bool pco_nir_lower_shared_io_to_global(nir_shader *shader, unsigned usc_slots);
 bool pco_nir_lower_subgroups(nir_shader *shader);
 bool pco_nir_lower_tex(nir_shader *shader, pco_data *data, pco_ctx *ctx);
@@ -1845,7 +1845,7 @@ bool pco_schedule(pco_shader *shader);
 bool pco_shrink_vecs(pco_shader *shader);
 
 typedef enum {
-   pco_nir_lower_null_descriptor_ubo = (1 << 0),
+   /* (1 << 0) was ubo: null UBOs read the zero page, no check needed. */
    pco_nir_lower_null_descriptor_ssbo = (1 << 1),
    pco_nir_lower_null_descriptor_texture = (1 << 2),
    pco_nir_lower_null_descriptor_image = (1 << 3),
