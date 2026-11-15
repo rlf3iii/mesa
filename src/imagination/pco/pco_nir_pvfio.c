@@ -40,6 +40,23 @@ struct pfo_state {
    bool may_discard; /** Whether the shader contains a demote/terminate. */
 };
 
+static bool shader_has_output_stores(nir_shader *shader)
+{
+   nir_foreach_function_impl (impl, shader) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic ==
+                   nir_intrinsic_store_output) {
+               return true;
+            }
+         }
+      }
+   }
+
+   return false;
+}
+
 static bool shader_may_discard(nir_shader *shader)
 {
    nir_foreach_function_impl (impl, shader) {
@@ -879,6 +896,8 @@ bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs)
 
    if (!shader->info.internal)
       progress |= z_replicate(shader, &state);
+
+   fs->uses.no_output = !shader_has_output_stores(shader);
 
    util_dynarray_fini(&state.stores);
    util_dynarray_fini(&state.loads);

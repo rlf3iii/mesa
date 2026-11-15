@@ -7196,9 +7196,22 @@ pvr_setup_isp_faces_and_control(struct pvr_cmd_buffer *const cmd_buffer,
    pvr_csb_pack (&isp_control, TA_STATE_ISPCTL, ispctl) {
       ispctl.upass = pass_info->isp_userpass;
 
+      /* An opaque object whose fragment shader writes no colour (all colour
+       * writes masked off, or no colour attachment) only updates depth and
+       * stencil. If it wrote the tag it would win hidden surface removal and
+       * hide the colour of the objects behind it: their fragment shaders
+       * would never run, and the pixel would keep the background instead.
+       * Punch-through and depth feedback objects still need their shader to
+       * run for the ISP feedback.
+       */
+      const bool fs_writes_nothing =
+         cmd_buffer->state.gfx_pipeline->fs_data.fs.uses.no_output &&
+         fragment_shader_state->pass_type == ROGUE_TA_PASSTYPE_OPAQUE;
+
       /* TODO: is shader_bo ever NULL? Figure out what to do. */
       ispctl.tagwritedisable = rasterizer_discard ||
-                               !fragment_shader_state->shader_bo || skip_fs;
+                               !fragment_shader_state->shader_bo || skip_fs ||
+                               fs_writes_nothing;
 
       ispctl.two_sided = is_two_sided;
       ispctl.bpres = header->pres_ispctl_fb || header->pres_ispctl_bb;

@@ -129,6 +129,10 @@ typedef struct _pco_fs_data {
       bool sample_check_skip;
       /** Whether alpha-to-one is statically disabled. */
       bool alpha_to_one_skip;
+      /** Whether the shader writes no colour output (e.g. all colour writes
+       * masked off): such an object must not write the ISP tag.
+       */
+      bool no_output;
    } uses;
 
    struct {
