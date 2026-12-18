@@ -36,6 +36,7 @@
 #include "device_info/gx6650.h"
 #include "device_info/ge7800.h"
 #include "device_info/ge8300.h"
+#include "device_info/ge8320.h"
 #include "device_info/axe-1-16m.h"
 #include "device_info/bxe-2-32.h"
 #include "device_info/bxe-4-32.h"
@@ -88,6 +89,7 @@ int pvr_device_info_init(struct pvr_device_info *info, uint64_t bvnc)
       CASE_PACKED_BVNC_DEVICE_INFO(22, 67, 54, 30);
       CASE_PACKED_BVNC_DEVICE_INFO(22, 68, 54, 30);
       CASE_PACKED_BVNC_DEVICE_INFO(22, 102, 54, 38);
+      CASE_PACKED_BVNC_DEVICE_INFO(22, 87, 104, 18);
       CASE_PACKED_BVNC_DEVICE_INFO(33, 15, 11, 3);
       CASE_PACKED_BVNC_DEVICE_INFO(36, 29, 52, 182);
       CASE_PACKED_BVNC_DEVICE_INFO(36, 50, 54, 182);
