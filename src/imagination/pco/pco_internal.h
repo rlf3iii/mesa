@@ -1853,6 +1853,8 @@ typedef enum {
    pco_nir_lower_null_descriptor_all = BITFIELD_MASK(4),
 } pco_nir_lower_null_descriptor_options;
 
+bool pco_nir_zero_desc_offsets(nir_shader *shader);
+bool pco_nir_push_ubo(nir_shader *shader, pco_data *data);
 bool pco_nir_lower_null_descriptors(
    nir_shader *shader,
    pco_nir_lower_null_descriptor_options options);

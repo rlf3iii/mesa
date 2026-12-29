@@ -180,6 +180,12 @@ typedef struct _pco_binding_data {
 
    /** Whether the descriptor binding is an inline uniform block. */
    bool is_inline_ubo;
+
+   /** Whether the binding is a UBO that may be preloaded into shareds. */
+   bool is_ubo;
+   bool is_dyn_ubo;
+   /** Dynamic buffer index, or byte offset in the descriptor set. */
+   unsigned ubo_location;
 } pco_binding_data;
 
 /** PCO descriptor set data. */
@@ -210,6 +216,14 @@ typedef struct _pco_common_data {
 
    /** Push constant data. */
    pco_push_const_data push_consts;
+
+   /** Start of a UBO, preloaded into shared registers. */
+   struct {
+      pco_range range;
+      unsigned desc_set;
+      bool dynamic;
+      unsigned location; /** See pco_binding_data::ubo_location. */
+   } push_ubo;
 
    pco_range point_sampler;
    pco_range ia_sampler;

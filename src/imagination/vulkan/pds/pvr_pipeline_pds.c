@@ -1606,6 +1606,7 @@ void pvr_pds_generate_descriptor_upload_program(
       bool halt = last_dma && !input_program->secondary_program_present;
 
       switch (buffer->type) {
+      case PVR_BUFFER_TYPE_UBO:
       case PVR_BUFFER_TYPE_DYNAMIC:
       case PVR_BUFFER_TYPE_PUSH_CONSTS:
       case PVR_BUFFER_TYPE_BLEND_CONSTS:

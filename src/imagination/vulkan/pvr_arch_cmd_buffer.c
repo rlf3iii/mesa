@@ -5924,6 +5924,46 @@ static VkResult pvr_setup_descriptor_mappings(
             break;
          }
 
+         case PVR_BUFFER_TYPE_UBO: {
+            const struct pvr_descriptor_set *descriptor_set =
+               desc_state->sets[data->common.push_ubo.desc_set];
+            const unsigned location = data->common.push_ubo.location;
+            const struct pvr_push_descriptor_set *push_set =
+               desc_state->push_set;
+            struct pvr_buffer_descriptor ubo_desc;
+            const struct pvr_buffer_descriptor *ubo = &ubo_desc;
+
+            assert(descriptor_set);
+            if (data->common.push_ubo.dynamic) {
+               ubo_desc = descriptor_set->dynamic_buffers[location];
+            } else {
+               /* UBO bindings can't be updated after they are bound, so the
+                * descriptor already holds its final value.
+                */
+               const uint8_t *map =
+                  push_set && descriptor_set == &push_set->instantiate_set
+                     ? push_set->data
+                     : descriptor_set->mapping;
+               memcpy(&ubo_desc, map + location, sizeof(ubo_desc));
+            }
+
+            const uint32_t bytes =
+               special_buff_entry->size_in_dwords * sizeof(uint32_t);
+            uint64_t addr = ubo->addr + ubo->offset;
+
+            /* Never read past the bound range into a page that may not be
+             * mapped.
+             */
+            if (ubo->size < bytes && (addr & 4095) + bytes > 4096)
+               addr = device->null_state.zero_bo->vma->dev_addr.addr;
+
+            PVR_WRITE(qword_buffer,
+                      addr,
+                      special_buff_entry->const_offset,
+                      pds_info->data_size_in_dwords);
+            break;
+         }
+
          case PVR_BUFFER_TYPE_PUSH_CONSTS: {
             struct pvr_cmd_buffer_state *state = &cmd_buffer->state;
 

@@ -959,6 +959,13 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
    if (progress)
       NIR_PASS(_, nir, nir_opt_idiv_const, 32);
 
+   NIR_PASS(_, nir, pco_nir_zero_desc_offsets);
+   NIR_PASS(_, nir, nir_opt_copy_prop);
+   NIR_PASS(_, nir, nir_opt_constant_folding);
+   if (!internal && nir->info.stage != MESA_SHADER_COMPUTE)
+      NIR_PASS(_, nir, pco_nir_push_ubo, data);
+   NIR_PASS(_, nir, nir_opt_dce);
+
    NIR_PASS(_,
             nir,
             nir_lower_explicit_io,

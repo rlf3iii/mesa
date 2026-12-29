@@ -249,8 +249,11 @@ static void pvr_physical_device_get_supported_extensions(
  */
 static bool pvr_cwe_is_slow(const struct pvr_device_info *dev_info)
 {
-   return dev_info->ident.b == 22 && dev_info->ident.v == 102 &&
-          dev_info->ident.n == 54 && dev_info->ident.c == 38;
+   return (dev_info->ident.b == 22 && dev_info->ident.v == 102 &&
+           dev_info->ident.n == 54 && dev_info->ident.c == 38) ||
+          /* GE8320, same core family */
+          (dev_info->ident.b == 22 && dev_info->ident.v == 87 &&
+           dev_info->ident.n == 104 && dev_info->ident.c == 18);
 }
 
 static void pvr_physical_device_get_supported_features(
@@ -482,8 +485,8 @@ static void pvr_physical_device_get_supported_features(
       .descriptorBindingInlineUniformBlockUpdateAfterBind = true,
 
       /* VK_EXT_image_2d_view_of_3d */
-      .image2DViewOf3D = true,
-      .sampler2DViewOf3D = true,
+      .image2DViewOf3D = !pvr_cwe_is_slow(dev_info),
+      .sampler2DViewOf3D = !pvr_cwe_is_slow(dev_info),
 
       /* VK_EXT_image_sliced_view_of_3d */
       .imageSlicedViewOf3D = true,
@@ -1275,8 +1278,13 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
    pdevice->memory.memoryTypes[0].heapIndex = 0;
 
    pvr_physical_device_get_supported_extensions(&supported_extensions, instance);
-   if (pvr_cwe_is_slow(&pdevice->dev_info))
+   if (pvr_cwe_is_slow(&pdevice->dev_info)) {
       supported_extensions.EXT_color_write_enable = false;
+      /* Emulated by sampling every 2D image as a 3D one with a per-pixel LOD
+       * bias, which takes the TPU from quad rate to pixel rate.
+       */
+      supported_extensions.EXT_image_2d_view_of_3d = false;
+   }
    pvr_physical_device_get_supported_features(&pdevice->dev_info,
                                               &supported_features);
    if (!pvr_physical_device_get_properties(pdevice, &supported_properties)) {

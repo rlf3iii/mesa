@@ -536,6 +536,14 @@ static VkResult pvr_pds_descriptor_program_create_and_upload(
       goto err_free_static_consts;
    }
 
+   if (data->common.push_ubo.range.count > 0) {
+      program.buffers[program.buffer_count++] = (struct pvr_pds_buffer){
+         .type = PVR_BUFFER_TYPE_UBO,
+         .size_in_dwords = data->common.push_ubo.range.count,
+         .destination = data->common.push_ubo.range.start,
+      };
+   }
+
    if (data->common.push_consts.range.count > 0) {
       program.buffers[program.buffer_count++] = (struct pvr_pds_buffer){
          .type = PVR_BUFFER_TYPE_PUSH_CONSTS,
@@ -2499,6 +2507,15 @@ static void pvr_init_descriptors(pco_data *data,
 
          binding_data->is_inline_ubo = layout_binding->type ==
                                        VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK;
+
+         binding_data->is_dyn_ubo =
+            layout_binding->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+         binding_data->is_ubo =
+            binding_data->is_dyn_ubo ||
+            layout_binding->type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+         binding_data->ubo_location = binding_data->is_dyn_ubo
+                                         ? layout_binding->dynamic_buffer_idx
+                                         : layout_binding->offset;
       }
    }
 }

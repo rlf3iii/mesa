@@ -57,6 +57,22 @@ struct pvr_bo {
    struct pvr_winsys_bo *bo;
    struct pvr_winsys_vma *vma;
    uint32_t ref_count;
+
+   /* Creation parameters, to find the BO again in the pvr_bo_cache. */
+   struct pvr_winsys_heap *heap;
+   uint64_t size;
+   uint64_t alignment;
+   uint64_t flags;
+};
+
+/* Small, CPU mapped BOs that were freed (so are idle), kept with their
+ * mappings: command buffers allocate and free several per render, and creating
+ * one costs four system calls and clearing its pages.
+ */
+struct pvr_bo_cache {
+   simple_mtx_t mtx;
+   struct list_head list; /* most recently freed first */
+   uint64_t total_size;
 };
 
 struct pvr_suballocator {

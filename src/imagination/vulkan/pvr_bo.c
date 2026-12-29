@@ -110,6 +110,10 @@ VkResult pvr_bo_store_create(struct pvr_device *device)
 {
    struct pvr_bo_store *store;
 
+   simple_mtx_init(&device->bo_cache.mtx, mtx_plain);
+   list_inithead(&device->bo_cache.list);
+   device->bo_cache.total_size = 0;
+
    if (!PVR_IS_DEBUG_SET(TRACK_BOS)) {
       device->bo_store = NULL;
       return VK_SUCCESS;
@@ -131,9 +135,17 @@ VkResult pvr_bo_store_create(struct pvr_device *device)
    return VK_SUCCESS;
 }
 
+static void pvr_bo_destroy(struct pvr_device *device, struct pvr_bo *pvr_bo);
+
 void pvr_bo_store_destroy(struct pvr_device *device)
 {
    struct pvr_bo_store *store = device->bo_store;
+
+   list_for_each_entry_safe (struct pvr_bo, bo, &device->bo_cache.list, link) {
+      list_del(&bo->link);
+      pvr_bo_destroy(device, bo);
+   }
+   simple_mtx_destroy(&device->bo_cache.mtx);
 
    if (likely(!store))
       return;
@@ -321,6 +333,69 @@ static inline void pvr_bo_free_bo(const struct pvr_device *const device,
    vk_free(&device->vk.alloc, ptr);
 }
 
+#define PVR_BO_CACHE_MAX_BO_SIZE (256u * 1024u)
+#define PVR_BO_CACHE_MAX_TOTAL_SIZE (8u * 1024u * 1024u)
+
+static struct pvr_bo *pvr_bo_cache_get(struct pvr_device *device,
+                                       struct pvr_winsys_heap *heap,
+                                       uint64_t size,
+                                       uint64_t alignment,
+                                       uint64_t flags)
+{
+   struct pvr_bo_cache *cache = &device->bo_cache;
+   struct pvr_bo *found = NULL;
+
+   if (flags != PVR_BO_ALLOC_FLAG_CPU_MAPPED || size > PVR_BO_CACHE_MAX_BO_SIZE)
+      return NULL;
+
+   simple_mtx_lock(&cache->mtx);
+   list_for_each_entry (struct pvr_bo, bo, &cache->list, link) {
+      if (bo->heap == heap && bo->size == size && bo->alignment == alignment) {
+         list_del(&bo->link);
+         cache->total_size -= size;
+         found = bo;
+         break;
+      }
+   }
+   simple_mtx_unlock(&cache->mtx);
+
+   /* A new BO is all zeroes. */
+   if (found)
+      memset(found->bo->map, 0, size);
+
+   return found;
+}
+
+static bool pvr_bo_cache_put(struct pvr_device *device, struct pvr_bo *pvr_bo)
+{
+   struct pvr_bo_cache *cache = &device->bo_cache;
+   struct list_head evicted;
+
+   if (pvr_bo->flags != PVR_BO_ALLOC_FLAG_CPU_MAPPED || !pvr_bo->bo->map ||
+       pvr_bo->size > PVR_BO_CACHE_MAX_BO_SIZE || device->bo_store) {
+      return false;
+   }
+
+   list_inithead(&evicted);
+   simple_mtx_lock(&cache->mtx);
+   list_add(&pvr_bo->link, &cache->list);
+   cache->total_size += pvr_bo->size;
+   while (cache->total_size > PVR_BO_CACHE_MAX_TOTAL_SIZE) {
+      struct pvr_bo *last = list_last_entry(&cache->list, struct pvr_bo, link);
+      list_del(&last->link);
+      cache->total_size -= last->size;
+      list_add(&last->link, &evicted);
+   }
+   simple_mtx_unlock(&cache->mtx);
+
+   list_for_each_entry_safe (struct pvr_bo, bo, &evicted, link) {
+      list_del(&bo->link);
+      pvr_bo_destroy(device, bo);
+   }
+
+   return true;
+}
+
 /**
  * \brief Helper interface to allocate a GPU buffer and map it to both host and
  * device virtual memory. Host mapping is conditional and is controlled by
@@ -348,6 +423,13 @@ VkResult pvr_bo_alloc(struct pvr_device *device,
    struct pvr_bo *pvr_bo;
    VkResult result;
 
+   pvr_bo = pvr_bo_cache_get(device, heap, size, alignment, flags);
+   if (pvr_bo) {
+      pvr_bo->ref_count = 1;
+      *pvr_bo_out = pvr_bo;
+      return VK_SUCCESS;
+   }
+
    pvr_bo = pvr_bo_alloc_bo(device);
    if (!pvr_bo) {
       result = vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
@@ -355,6 +437,10 @@ VkResult pvr_bo_alloc(struct pvr_device *device,
    }
 
    pvr_bo->ref_count = 1;
+   pvr_bo->heap = heap;
+   pvr_bo->size = size;
+   pvr_bo->alignment = alignment;
+   pvr_bo->flags = flags;
 
    result = device->ws->ops->buffer_create(device->ws,
                                            size,
@@ -474,6 +560,15 @@ void pvr_bo_free(struct pvr_device *device, struct pvr_bo *pvr_bo)
 
    if (!p_atomic_dec_zero(&pvr_bo->ref_count))
       return;
+
+   if (pvr_bo_cache_put(device, pvr_bo))
+      return;
+
+   pvr_bo_destroy(device, pvr_bo);
+}
+
+static void pvr_bo_destroy(struct pvr_device *device, struct pvr_bo *pvr_bo)
+{
 
 #if defined(HAVE_VALGRIND)
    vk_free(&device->vk.alloc, pvr_bo->bo->vbits);
